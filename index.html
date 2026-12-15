@@ -132,7 +132,8 @@
         <!-- ========== 列表视图 ========== -->
         <div id="listView">
             <div class="toolbar">
-                <input type="text" id="searchInput" placeholder="🔍 搜索供应商/单号..." oninput="renderList()">
+                <input type="text" id="searchInput" placeholder="🔍 搜索关键词，或直接说人话再点 AI搜索（如：去年迪拜客户的铣刀）" oninput="onSearchInput()" onkeydown="if(event.key==='Enter'){runAiSearch();}" style="min-width:300px;">
+                <button class="btn btn-primary btn-sm" id="aiSearchBtn" onclick="runAiSearch()" title="用一句话描述要找的内容，AI会帮你拆成筛选条件">🤖 AI搜索</button>
                 <select id="filterYear" onchange="renderList()"><option value="">全部年份</option></select>
                 <label class="checkbox-row" style="margin-left:4px;"><input type="checkbox" id="showDeletedCheckbox" onchange="renderList()"> 显示已删除订单</label>
                 <label class="checkbox-row"><input type="checkbox" id="showUrgentOnlyCheckbox" onchange="renderList()"> ⚡只看加急订单</label>
@@ -142,6 +143,7 @@
                 <button class="btn btn-outline" onclick="openAiOrderModal(true)">🤖 AI录入采购单</button>
                 <button class="btn btn-primary" onclick="openOrderDetail(null)">➕ 新建采购单</button>
             </div>
+            <div id="aiFilterBar" style="background:#eef6ff;border:1px solid #bfdbfe;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;color:#1e3a8a;display:none;align-items:center;gap:10px;flex-wrap:wrap;"></div>
             <div class="table-wrapper">
                 <table class="list-table">
                     <thead>
@@ -1116,6 +1118,141 @@
             yearSel.value = curYear;
         }
 
+        // ====== AI搜索：AI只把一句话拆成筛选条件，真正的筛选在本地用你自己的数据完成（订单数据不会发给AI）======
+        let aiFilter = null;
+        const AI_CFG = {
+            name: '采购跟单系统', noun: '采购单',
+            customerHint: '供应商名称、简称、联系人、地址（地址里常带城市）；',
+            keywordHint: '品名、尺寸、包装、图纸、备注等内容关键词。',
+            hay: o => `${o.orderNo || ''} ${o.supplierCompany || ''} ${o.supplierShort || ''} ${o.supplierContact || ''} ${o.supplierAddress || ''} ${(o.items || []).map(i => (i.name || '') + ' ' + (i.size || '')).join(' ')} ${o.packing || ''} ${o.drawingNote || ''} ${o.remark || ''}`,
+            custHay: o => `${o.supplierCompany || ''} ${o.supplierShort || ''} ${o.supplierContact || ''} ${o.supplierAddress || ''}`,
+            dates: [{ key: 'order', label: '下单日期', get: o => o.orderDate }, { key: 'delivery', label: '交期', get: o => o.deliveryDate }],
+            flags: [
+                { key: 'completed', label: '已完成', desc: '说"已完成/已结束"为true，"未完成/还没做完"为false', test: o => !!o.completed },
+                { key: 'paid', label: '已付款', desc: '说"已付款"为true，"未付款/没付钱"为false', test: o => !!o.paid },
+                { key: 'urgent', label: '加急', desc: '说"加急/急单"为true', test: o => !!o.urgent && !o.completed },
+                { key: 'overdue', label: '已逾期', desc: '说"逾期/超期/延误"为true', test: (o, c) => isOrderOverdue(o, c.today) }
+            ],
+            items: o => o.items,
+            ctx: () => ({ today: getToday() })
+        };
+
+        function aiMatch(o, f, ctx) {
+            let hay = AI_CFG.hay(o).toLowerCase();
+            if (f.customers.length) {
+                let ch = AI_CFG.custHay(o).toLowerCase();
+                if (!f.customers.some(c => ch.includes(c.toLowerCase()))) return false;
+            }
+            for (let group of f.keywords) {
+                if (!group.some(w => hay.includes(String(w).toLowerCase()))) return false;
+            }
+            for (let d of AI_CFG.dates) {
+                let r = f.dates[d.key] || {};
+                let v = d.get(o) || '';
+                if (r.from && v < r.from) return false;
+                if (r.to && v > r.to) return false;
+            }
+            for (let fl of AI_CFG.flags) {
+                let want = f.flags[fl.key];
+                if (want === true && !fl.test(o, ctx)) return false;
+                if (want === false && fl.test(o, ctx)) return false;
+            }
+            return true;
+        }
+
+        function aiPreviewHtml(o, words) {
+            if (!AI_CFG.items || !words || !words.length) return '';
+            let items = AI_CFG.items(o) || [];
+            let ws = words.map(w => String(w).toLowerCase());
+            let text = it => `${it.name || ''} ${it.size || ''}`.toLowerCase();
+            let hit = items.filter(it => ws.some(w => text(it).includes(w)));
+            let show = (hit.length ? hit : items).slice(0, 3);
+            if (!show.length) return '';
+            let rows = show.map(it => `<div>${escapeHtml([it.name, it.size].filter(Boolean).join(' · '))}${it.qty ? ' ×' + escapeHtml(it.qty) : ''}</div>`).join('');
+            let total = hit.length ? hit.length : items.length;
+            let more = total > show.length ? `<div>…等${total}条</div>` : '';
+            return `<div style="font-size:0.75rem;color:#64748b;margin-top:4px;line-height:1.5;">${rows}${more}</div>`;
+        }
+
+        function aiDescribe(f) {
+            let parts = [];
+            if (f.customers.length) parts.push('客户/地区：' + f.customers.join(' 或 '));
+            f.keywords.forEach(g => parts.push('内容：' + g.join(' / ')));
+            AI_CFG.dates.forEach(d => { let r = f.dates[d.key] || {}; if (r.from || r.to) parts.push(`${d.label}：${r.from || '不限'} ~ ${r.to || '不限'}`); });
+            AI_CFG.flags.forEach(fl => { let v = f.flags[fl.key]; if (v === true) parts.push(fl.label); else if (v === false) parts.push('非' + fl.label); });
+            return parts.join('　｜　') || '没有识别出具体条件';
+        }
+
+        function aiShowBar(f) {
+            let bar = document.getElementById('aiFilterBar');
+            if (!bar) return;
+            if (!f) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+            bar.style.display = 'flex';
+            bar.innerHTML = `<span>🤖 AI理解为：<b>${escapeHtml(aiDescribe(f))}</b></span><span style="color:#64748b;">理解不对？改一改描述再搜一次</span><button class="btn btn-outline btn-sm" onclick="aiClear()">✕ 清除</button>`;
+        }
+
+        function aiClear() { aiFilter = null; aiShowBar(null); renderList(); }
+
+        function onSearchInput() {
+            // 继续打字就回到普通关键词搜索
+            if (aiFilter) { aiFilter = null; aiShowBar(null); }
+            renderList();
+        }
+
+        async function runAiSearch() {
+            let q = (document.getElementById('searchInput').value || '').trim();
+            if (!q) { showToast('先在搜索框里写一句话描述要找的内容', 'error'); return; }
+            let btn = document.getElementById('aiSearchBtn');
+            btn.disabled = true; btn.innerText = '🤖 搜索中...';
+            try {
+                let dateRules = AI_CFG.dates.map(d => `${d.key}From/${d.key}To：${d.label}范围，格式YYYY-MM-DD`).join('；');
+                let flagRules = AI_CFG.flags.map(fl => `${fl.key}：${fl.desc}`).join('\n  ');
+                let jsonShape = `{"customers":[],"keywords":[[]],${AI_CFG.dates.map(d => `"${d.key}From":"","${d.key}To":""`).join(',')}${AI_CFG.dates.length ? ',' : ''}"flags":{${AI_CFG.flags.map(fl => `"${fl.key}":null`).join(',')}}}`;
+                let systemPrompt = `你是外贸公司「${AI_CFG.name}」的搜索助手。今天是 ${getToday()}。
+用户会用一句话描述想找的${AI_CFG.noun}。请把它拆成筛选条件，只返回JSON，不要任何多余文字或markdown：
+${jsonShape}
+规则：
+- customers：${AI_CFG.customerHint}可中英文都写，如["迪拜","Dubai","UAE"]；没提就留空数组。
+- keywords：${AI_CFG.keywordHint}外层数组每一项是一个必须同时满足的条件，内层数组是这个条件的同义词/中英文写法（命中任意一个即可）。例如"3mm铣刀"→[["铣刀","end mill","milling"],["3mm","D3","3.0"]]。没有就留空数组。
+- 日期：${dateRules}。按今天推算（"去年"=上一个自然年，"上个月"=上一个自然月，"最近三个月"等）；没提就留空字符串。
+- flags：只有用户明确提到才填true/false，没提一律null。
+  ${flagRules}
+- 不要编造用户没说的条件。`;
+                let res = await fetch(`${WORKER_URL}/ai/parse-rfq`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Access-Token': ACCESS_TOKEN },
+                    body: JSON.stringify({ systemPrompt, userMessage: q })
+                });
+                let data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'AI服务出错');
+                let raw = String(data.text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+                let parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+                let strs = a => (Array.isArray(a) ? a : []).map(x => String(x).trim()).filter(Boolean);
+                let isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+                let f = {
+                    customers: strs(parsed.customers),
+                    keywords: (Array.isArray(parsed.keywords) ? parsed.keywords : []).map(g => strs(Array.isArray(g) ? g : [g])).filter(g => g.length),
+                    dates: {}, flags: {}
+                };
+                AI_CFG.dates.forEach(d => { f.dates[d.key] = { from: isDate(parsed[d.key + 'From']) ? parsed[d.key + 'From'] : '', to: isDate(parsed[d.key + 'To']) ? parsed[d.key + 'To'] : '' }; });
+                let pf = parsed.flags || {};
+                AI_CFG.flags.forEach(fl => { f.flags[fl.key] = pf[fl.key] === true ? true : (pf[fl.key] === false ? false : null); });
+                let empty = !f.customers.length && !f.keywords.length
+                    && AI_CFG.dates.every(d => !f.dates[d.key].from && !f.dates[d.key].to)
+                    && AI_CFG.flags.every(fl => f.flags[fl.key] === null);
+                if (empty) throw new Error('没有从这句话里识别出筛选条件');
+                aiFilter = f;
+                aiShowBar(f);
+                renderList();
+            } catch (e) {
+                // AI不可用时退回普通关键词搜索，不会搜不出东西
+                aiFilter = null; aiShowBar(null); renderList();
+                showToast('AI搜索没成功（' + e.message + '），已改用普通关键词搜索', 'error');
+            } finally {
+                btn.disabled = false; btn.innerText = '🤖 AI搜索';
+            }
+        }
+
         function renderList() {
             populateListFilters();
             let kw = (document.getElementById('searchInput')?.value || '').trim().toLowerCase();
@@ -1123,12 +1260,17 @@
             let showDeleted = document.getElementById('showDeletedCheckbox').checked;
             let urgentOnly = document.getElementById('showUrgentOnlyCheckbox').checked;
             let today = getToday();
+            let aiCtx = AI_CFG.ctx();
+            let previewWords = aiFilter ? aiFilter.keywords.flat() : (kw ? kw.split(/\s+/).filter(Boolean) : []);
             let filtered = orders.filter(o => {
                 if (o.deleted && !showDeleted) return false;
                 if (urgentOnly && !(o.urgent && !o.completed)) return false;
-                if (kw) {
-                    let hay = `${o.orderNo} ${o.supplierCompany} ${o.supplierShort}`.toLowerCase();
-                    if (!hay.includes(kw)) return false;
+                if (aiFilter) {
+                    if (!aiMatch(o, aiFilter, aiCtx)) return false;
+                } else if (kw) {
+                    // 多个关键词用空格分开，需全部命中；范围含客户、单号、品名、尺寸、备注等
+                    let hay = AI_CFG.hay(o).toLowerCase();
+                    if (!kw.split(/\s+/).filter(Boolean).every(w => hay.includes(w))) return false;
                 }
                 if (yearFilter && (o.orderDate || '').slice(0, 4) !== yearFilter) return false;
                 return true;
@@ -1156,7 +1298,7 @@
                 let urgentBadge = stillUrgent ? ' <span class="badge badge-urgent">⚡加急</span>' : '';
                 return `<tr class="${rowClasses}">
                     <td><span class="order-link" onclick="openOrderDetail('${o.orderNo}')">${o.orderNo}</span>${urgentBadge}</td>
-                    <td>${escapeHtml(o.supplierShort) || '—'}</td>
+                    <td>${escapeHtml(o.supplierShort) || '—'}${aiPreviewHtml(o, previewWords)}</td>
                     <td>${totalQty}</td>
                     <td>${totalAmount.toFixed(2)}</td>
                     <td>${formatDate(o.deliveryDate)}</td>
