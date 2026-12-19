@@ -2039,19 +2039,27 @@ g6('detailView').addEventListener('input',()=>dirty6=true);
 function remain6(no,i){if(!i.piLineId)return +i.qty;
  return +i.qty-orders.filter(o=>!o.deleted&&o.orderNo!==currentOrderNo).flatMap(o=>o.items||[]).filter(x=>x.customerOrderNo===no&&x.piLineId===i.piLineId).reduce((a,t)=>a+Number(t.qty),0)-trs6().filter(t=>t.dataset.sourceOrder===no&&t.piLineId===i.piLineId).reduce((a,t)=>a+Number(v6(t,'qty')),0)}
 const lots6=i=>i.lots6||[],issues6=i=>i.issues6||[],received6=i=>lots6(i).reduce((s,b)=>s+Number(b.qty),0),open6=i=>issues6(i).filter(b=>b.status!=='已结案').length;
-function text6(i){
- return [i.buyer6,i.customerOrderNo,i.name,i.size,i.diff7,i.stage6||'待确认',i.eta6,received6(i)+'/'+i.qty+' 已交',open6(i)?open6(i)+' 项异常':'',i.logs6?.at(-1)?.note,i.priceFrom6].filter(Boolean).join(' · ')
+/* SUNLIT_TESTABLE_START */
+function sunlitDeliveryText(i,received,completed=false){
+ const lots=Array.isArray(i.lots6)?i.lots6:[];
+ if(!lots.length&&(completed===true||['已交货','已完成','完结'].includes(i.stage6)))return '历史已交待核';
+ if(!lots.length)return '0/'+i.qty+' 已登记交货';
+ return received+'/'+i.qty+' 已交';
 }
-function tag6(t){t.querySelector('.tag6').textContent=text6({...t.data6,name:'',size:'',qty:v6(t,'qty'),customerOrderNo:t.dataset.sourceOrder})}
+/* SUNLIT_TESTABLE_END */
+function text6(i,completed=false){
+ return [i.buyer6,i.customerOrderNo,i.name,i.size,i.diff7,i.stage6||'待确认',i.eta6,sunlitDeliveryText(i,received6(i),completed),open6(i)?open6(i)+' 项异常':'',i.logs6?.at(-1)?.note,i.priceFrom6].filter(Boolean).join(' · ')
+}
+function tag6(t){t.querySelector('.tag6').textContent=text6({...t.data6,name:'',size:'',qty:v6(t,'qty'),customerOrderNo:t.dataset.sourceOrder},g6('fCompleted')?.checked===true)}
 function trace6(o,words=[]){
  const items=o.items||[],note=[o.partner6,o.remark].filter(Boolean).join(' · '),count=items.reduce((n,i)=>n+open6(i),0);
  let sorted=items.map((i,j)=>{
- let h=[text6(i),i.code,i.material,i.coating,...lots6(i).map(b=>[b.id,b.batch,b.qc]),...issues6(i).map(x=>[x.note,x.lot])].join(' ').toLowerCase();
+ let h=[text6(i,o.completed),i.code,i.material,i.coating,...lots6(i).map(b=>[b.id,b.batch,b.qc]),...issues6(i).map(x=>[x.note,x.lot])].join(' ').toLowerCase();
  return {i,j,score:words.filter(w=>h.includes(String(w).toLowerCase())).length}
  }).sort((a,b)=>b.score-a.score||Number(!!open6(b.i))-Number(!!open6(a.i))||a.j-b.j);
- let preview=sorted.slice(0,2).map(({i})=>{let t=[i.buyer6,i.customerOrderNo,i.name,i.size,i.stage6||'待确认',received6(i)+'/'+i.qty+' 已交'].filter(Boolean).join(' · ');return '<div class="brief05" title="'+e6(t)+'">'+(open6(i)?'<em>异常</em> ':'')+e6(t)+'</div>'}).join('');
+ let preview=sorted.slice(0,2).map(({i})=>{let t=[i.buyer6,i.customerOrderNo,i.name,i.size,i.stage6||'待确认',sunlitDeliveryText(i,received6(i),o.completed)].filter(Boolean).join(' · ');return '<div class="brief05" title="'+e6(t)+'">'+(open6(i)?'<em>异常</em> ':'')+e6(t)+'</div>'}).join('');
  if(!items.length&&!note)return '—';
- let lines=items.map((i,j)=>'<div class="trace6"><b>'+(j+1)+'. </b>'+e6(text6(i))+[...lots6(i).map(b=>[b.date,b.id,b.batch,b.qty,b.qc].join(' ')),...issues6(i).map(x=>[x.lot,x.note,x.status].join(' '))].map(t=>'<div>'+e6(t)+'</div>').join('')+'</div>').join('');
+ let lines=items.map((i,j)=>'<div class="trace6"><b>'+(j+1)+'. </b>'+e6(text6(i,o.completed))+[...lots6(i).map(b=>[b.date,b.id,b.batch,b.qty,b.qc].join(' ')),...issues6(i).map(x=>[x.lot,x.note,x.status].join(' '))].map(t=>'<div>'+e6(t)+'</div>').join('')+'</div>').join('');
  return '<div class="summary05">'+(count?'<em>'+count+' 项未结异常</em>':'')+'<details><summary><span class="more05">展开明细（'+items.length+'）</span><span class="less05">收起明细</span></summary><div class="full05">'+(note?'<b>'+e6(note)+'</b>':'')+lines+'</div></details><div class="short05">'+(note?'<b class="brief05" title="'+e6(note)+'">'+e6(note)+'</b>':'')+preview+'</div></div>'
 }
 function input6(k,label,value='',type='text'){return '<label>'+label+'<input type="'+type+'" id="x6'+k+'" value="'+e6(value)+'"></label>'}
